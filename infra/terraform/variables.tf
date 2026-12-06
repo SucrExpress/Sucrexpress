@@ -35,6 +35,16 @@ variable "ssh_allowed_cidr" {
   }
 }
 
+variable "automation_ssh_allowed_cidr" {
+  description = "IPv4/CIDR temporal del runner de GitHub Actions para ejecutar Ansible por SSH."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.automation_ssh_allowed_cidr == null || (can(cidrhost(var.automation_ssh_allowed_cidr, 0)) && var.automation_ssh_allowed_cidr != "0.0.0.0/0")
+    error_message = "Indique un CIDR IPv4 restringido para el runner."
+  }
+}
+
 variable "name_prefix" {
   type    = string
   default = "sucrexpress"

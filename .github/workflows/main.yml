@@ -1,0 +1,226 @@
+name: MAIN | publicar y desplegar
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Operación de infraestructura'
+        required: true
+        type: choice
+        options: [deploy, destroy]
+        default: deploy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sucrexpress-production
+  cancel-in-progress: false
+
+jobs:
+  api-image:
+    if: github.event_name == 'push' || inputs.action == 'deploy'
+    name: Publicar imagen NestJS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./sucrexpress-nest
+          file: ./sucrexpress-nest/Dockerfile
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/sucrexpress-api:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/sucrexpress-api:${{ github.sha }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+  web-image:
+    if: github.event_name == 'push' || inputs.action == 'deploy'
+    name: Publicar imagen Next.js
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./sucrexpress-next
+          file: ./sucrexpress-next/Dockerfile
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/sucrexpress-web:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/sucrexpress-web:${{ github.sha }}
+          build-args: |
+            NEXT_PUBLIC_NEST_API_URL=/backend
+            NEXT_PUBLIC_GOOGLE_MAPS_KEY=${{ vars.NEXT_PUBLIC_GOOGLE_MAPS_KEY }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+  deploy:
+    if: github.event_name == 'push' || inputs.action == 'deploy'
+    needs: [api-image, web-image]
+    name: Terraform y Ansible
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_ssh_public_key: ${{ secrets.VM_SSH_PUBLIC_KEY }}
+      TF_VAR_ssh_allowed_cidr: ${{ vars.VM_SSH_ALLOWED_CIDR }}
+      OCI_NAMESPACE: ${{ vars.OCI_NAMESPACE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Preparar credenciales OCI y SSH
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          VM_SSH_PRIVATE_KEY: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$OCI_NAMESPACE"
+          test -n "$TF_VAR_tenancy_ocid"
+          test -n "$TF_VAR_ssh_public_key"
+          test -n "$TF_VAR_ssh_allowed_cidr"
+          test -n "$OCI_PRIVATE_KEY"
+          test -n "$VM_SSH_PRIVATE_KEY"
+          mkdir -p "$HOME/.oci" "$HOME/.ssh"
+          printf '%s\n' "$OCI_PRIVATE_KEY" > "$HOME/.oci/key.pem"
+          printf '%s\n' "$VM_SSH_PRIVATE_KEY" > "$HOME/.ssh/sucrexpress.key"
+          chmod 600 "$HOME/.oci/key.pem" "$HOME/.ssh/sucrexpress.key"
+          {
+            printf '[DEFAULT]\n'
+            printf 'user=%s\n' "$OCI_USER_OCID"
+            printf 'fingerprint=%s\n' "$OCI_FINGERPRINT"
+            printf 'tenancy=%s\n' "$TF_VAR_tenancy_ocid"
+            printf 'region=%s\n' "$OCI_REGION"
+            printf 'key_file=%s\n' "$HOME/.oci/key.pem"
+          } > "$HOME/.oci/config"
+          chmod 600 "$HOME/.oci/config"
+      - name: Autorizar temporalmente SSH del runner
+        run: |
+          runner_ip=$(curl --fail --silent --show-error https://api.ipify.org)
+          echo "TF_VAR_automation_ssh_allowed_cidr=$runner_ip/32" >> "$GITHUB_ENV"
+      - name: Inicializar estado remoto de Terraform
+        run: |
+          terraform -chdir=infra/terraform init -input=false \
+            -backend-config="bucket=sucrexpress-tfstate" \
+            -backend-config="namespace=$OCI_NAMESPACE" \
+            -backend-config="key=vm/terraform.tfstate" \
+            -backend-config="config_file_profile=DEFAULT"
+      - name: Aplicar infraestructura
+        id: terraform_apply
+        run: |
+          terraform -chdir=infra/terraform plan -input=false -out="$RUNNER_TEMP/sucrexpress.tfplan"
+          terraform -chdir=infra/terraform apply -input=false "$RUNNER_TEMP/sucrexpress.tfplan"
+          echo "VM_PUBLIC_IP=$(terraform -chdir=infra/terraform output -raw public_ip)" >> "$GITHUB_ENV"
+      - name: Instalar Ansible
+        run: python -m pip install 'ansible-core>=2.18,<2.20'
+      - name: Crear inventario y configuración privada
+        env:
+          API_ENV_FILE: ${{ secrets.SUCREXPRESS_API_ENV }}
+          WEB_ENV_FILE: ${{ secrets.SUCREXPRESS_WEB_ENV }}
+        run: |
+          set -euo pipefail
+          test -n "$API_ENV_FILE"
+          test -n "$WEB_ENV_FILE"
+          printf '[sucrexpress]\n%s ansible_user=ubuntu ansible_ssh_private_key_file=%s/.ssh/sucrexpress.key ansible_ssh_common_args="-o StrictHostKeyChecking=accept-new"\n' "$VM_PUBLIC_IP" "$HOME" > "$RUNNER_TEMP/inventory.ini"
+          printf '%s\n' "$API_ENV_FILE" > sucrexpress-nest/.env
+          printf '%s\n' "$WEB_ENV_FILE" > sucrexpress-next/.env
+          chmod 600 sucrexpress-nest/.env sucrexpress-next/.env
+      - name: Esperar acceso SSH a Ubuntu
+        run: |
+          for attempt in $(seq 1 30); do
+            if ssh -i "$HOME/.ssh/sucrexpress.key" \
+              -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+              "ubuntu@$VM_PUBLIC_IP" true; then exit 0; fi
+            sleep 10
+          done
+          echo 'La VM no aceptó conexiones SSH a tiempo.' >&2
+          exit 1
+      - name: Configurar VM con Ansible
+        run: ansible-playbook -i "$RUNNER_TEMP/inventory.ini" infra/ansible/provision.yml
+      - name: Descargar imágenes y desplegar en la VM
+        env:
+          DOCKERHUB_NAMESPACE: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          ansible-playbook -i "$RUNNER_TEMP/inventory.ini" infra/ansible/deploy.yml \
+            -e "local_api_env_file=$GITHUB_WORKSPACE/sucrexpress-nest/.env" \
+            -e "local_web_env_file=$GITHUB_WORKSPACE/sucrexpress-next/.env" \
+            -e "dockerhub_namespace=$DOCKERHUB_NAMESPACE" \
+            -e "image_tag=$GITHUB_SHA"
+      - name: Comprobar servicio público
+        run: curl --fail --silent --show-error --retry 12 --retry-delay 5 "http://$VM_PUBLIC_IP/login" > /dev/null
+      - name: Mostrar dirección del despliegue
+        run: echo "SucreExpress disponible en http://$VM_PUBLIC_IP/login"
+      - name: Cerrar acceso SSH temporal del runner
+        if: always() && steps.terraform_apply.outcome == 'success'
+        run: |
+          unset TF_VAR_automation_ssh_allowed_cidr
+          terraform -chdir=infra/terraform apply -input=false -auto-approve
+
+  destroy:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+    name: Destruir VM y red con Terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_ssh_public_key: ${{ secrets.VM_SSH_PUBLIC_KEY }}
+      TF_VAR_ssh_allowed_cidr: ${{ vars.VM_SSH_ALLOWED_CIDR }}
+      OCI_NAMESPACE: ${{ vars.OCI_NAMESPACE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - name: Preparar credenciales OCI
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$OCI_NAMESPACE"
+          test -n "$OCI_PRIVATE_KEY"
+          mkdir -p "$HOME/.oci"
+          printf '%s\n' "$OCI_PRIVATE_KEY" > "$HOME/.oci/key.pem"
+          chmod 600 "$HOME/.oci/key.pem"
+          {
+            printf '[DEFAULT]\n'
+            printf 'user=%s\n' "$OCI_USER_OCID"
+            printf 'fingerprint=%s\n' "$OCI_FINGERPRINT"
+            printf 'tenancy=%s\n' "$TF_VAR_tenancy_ocid"
+            printf 'region=%s\n' "$OCI_REGION"
+            printf 'key_file=%s\n' "$HOME/.oci/key.pem"
+          } > "$HOME/.oci/config"
+          chmod 600 "$HOME/.oci/config"
+      - name: Inicializar el mismo estado remoto
+        run: |
+          terraform -chdir=infra/terraform init -input=false \
+            -backend-config="bucket=sucrexpress-tfstate" \
+            -backend-config="namespace=$OCI_NAMESPACE" \
+            -backend-config="key=vm/terraform.tfstate" \
+            -backend-config="config_file_profile=DEFAULT"
+      - name: Destruir VM, subredes y VCN
+        run: terraform -chdir=infra/terraform destroy -input=false -auto-approve

@@ -61,6 +61,19 @@ resource "oci_core_security_list" "public" {
     }
   }
 
+  dynamic "ingress_security_rules" {
+    for_each = var.automation_ssh_allowed_cidr == null ? [] : [var.automation_ssh_allowed_cidr]
+    content {
+      protocol    = "6"
+      source      = ingress_security_rules.value
+      source_type = "CIDR_BLOCK"
+      tcp_options {
+        min = 22
+        max = 22
+      }
+    }
+  }
+
   ingress_security_rules {
     protocol    = "6"
     source      = "0.0.0.0/0"
@@ -140,6 +153,10 @@ resource "oci_core_instance" "web" {
 
   metadata = {
     ssh_authorized_keys = trimspace(var.ssh_public_key)
+  }
+
+  lifecycle {
+    ignore_changes = [source_details]
   }
 }
 
