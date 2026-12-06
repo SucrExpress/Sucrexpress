@@ -1,0 +1,92 @@
+name: DEV | pruebas automatizadas
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    name: NestJS | unitarias, integración y E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: sucrexpress-nest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: sucrexpress-nest/package-lock.json
+      - name: Instalar dependencias
+        run: npm ci
+      - name: Pruebas unitarias
+        run: npm test -- --runInBand
+      - name: Pruebas de integración
+        run: npm run test:integration -- --runInBand
+      - name: Preparar configuración privada de prueba
+        env:
+          API_ENV_FILE: ${{ secrets.SUCREXPRESS_API_ENV }}
+        run: |
+          test -n "$API_ENV_FILE"
+          printf '%s\n' "$API_ENV_FILE" > .env
+          chmod 600 .env
+      - name: Pruebas E2E
+        env:
+          SQA_EMAIL: ${{ secrets.SQA_EMAIL }}
+          SQA_PASSWORD: ${{ secrets.SQA_PASSWORD }}
+        run: npm run test:e2e -- --runInBand
+
+  web:
+    name: Next.js | unitarias, integración y E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: sucrexpress-next
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: sucrexpress-next/package-lock.json
+      - name: Instalar dependencias
+        run: npm ci
+      - name: Pruebas unitarias
+        run: npm run test:unit
+      - name: Pruebas de integración
+        run: npm run test:integration
+      - name: Preparar configuración privada de prueba
+        env:
+          WEB_ENV_FILE: ${{ secrets.SUCREXPRESS_WEB_ENV }}
+        run: |
+          test -n "$WEB_ENV_FILE"
+          printf '%s\n' "$WEB_ENV_FILE" > .env
+          chmod 600 .env
+      - name: Compilar aplicación
+        env:
+          NODE_ENV: production
+          NEXT_PUBLIC_NEST_API_URL: http://localhost:3001
+        run: npm run build
+      - name: Pruebas E2E en navegador
+        env:
+          NODE_ENV: production
+          SQA_EMAIL: ${{ secrets.SQA_EMAIL }}
+          SQA_PASSWORD: ${{ secrets.SQA_PASSWORD }}
+          SQA_BASE_URL: http://127.0.0.1:3000
+        run: |
+          npm run start -- -p 3000 > "$RUNNER_TEMP/next.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:3000/login > /dev/null; then break; fi
+            if [ "$attempt" -eq 60 ]; then cat "$RUNNER_TEMP/next.log"; exit 1; fi
+            sleep 2
+          done
+          npm run test:sqa
