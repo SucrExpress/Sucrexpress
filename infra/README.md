@@ -2,7 +2,7 @@
 
 ## GitHub Actions
 
-El workflow de `dev` (`.github/workflows/dev.yml`, en esa rama) ejecuta pruebas unitarias, de integración y E2E de NestJS y Next.js por cada push. El workflow de `main` (`.github/workflows/main.yml`) construye y publica las dos imágenes en Docker Hub, aplica Terraform y ejecuta Ansible para que la VM descargue esas imágenes y levante Compose. La acción manual `destroy` en ese mismo workflow destruye la VM y su red usando el mismo estado remoto; no borra el bucket de estado.
+El workflow de `dev` (`.github/workflows/dev.yml`, en esa rama) ejecuta pruebas unitarias, de integración y E2E de NestJS y Next.js por cada push. El workflow de `main` (`.github/workflows/main.yml`) construye y publica las dos imágenes en Docker Hub, aplica Terraform y ejecuta Ansible para que la VM descargue esas imágenes y levante Compose. La opción manual `destruir` en ese mismo workflow destruye la VM y su red usando el mismo estado remoto; no borra el bucket de estado.
 
 GitHub Actions requiere los secretos `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_TENANCY_OCID`, `OCI_REGION`, `OCI_PRIVATE_KEY`, `VM_SSH_PRIVATE_KEY`, `VM_SSH_PUBLIC_KEY`, `SUCREXPRESS_API_ENV`, `SUCREXPRESS_WEB_ENV`, `SQA_EMAIL` y `SQA_PASSWORD`. Las variables del repositorio son `OCI_NAMESPACE`, `VM_SSH_ALLOWED_CIDR` y, opcionalmente, `NEXT_PUBLIC_GOOGLE_MAPS_KEY`. Los dos secretos `SUCREXPRESS_*_ENV` contienen el contenido completo de cada `.env` de prueba autorizado. El workflow abre SSH al runner solo durante el despliegue y cierra esa regla al terminar. TryCloudflare se configurará en una etapa posterior.
 

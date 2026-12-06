@@ -1,16 +1,19 @@
-name: MAIN | publicar y desplegar
+name: Producción | Publicar y desplegar
+
+# Un push a main publica las imágenes y despliega la aplicación.
+# La destrucción de la infraestructura solo se inicia manualmente.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      action:
-        description: 'Operación de infraestructura'
+      operacion:
+        description: 'Elige desplegar la aplicación o destruir la VM y su red'
         required: true
         type: choice
-        options: [deploy, destroy]
-        default: deploy
+        options: [desplegar, destruir]
+        default: desplegar
 
 permissions:
   contents: read
@@ -20,18 +23,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  api-image:
-    if: github.event_name == 'push' || inputs.action == 'deploy'
+  publicar_api:
+    if: github.event_name == 'push' || inputs.operacion == 'desplegar'
     name: Publicar imagen NestJS
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - name: Obtener código de producción
+        uses: actions/checkout@v4
+      - name: Preparar constructor de imágenes Docker
+        uses: docker/setup-buildx-action@v3
+      - name: Iniciar sesión en Docker Hub
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - name: Construir y publicar imagen de NestJS
+        uses: docker/build-push-action@v6
         with:
           context: ./sucrexpress-nest
           file: ./sucrexpress-nest/Dockerfile
@@ -42,18 +49,22 @@ jobs:
           cache-from: type=gha,scope=api
           cache-to: type=gha,mode=max,scope=api
 
-  web-image:
-    if: github.event_name == 'push' || inputs.action == 'deploy'
+  publicar_web:
+    if: github.event_name == 'push' || inputs.operacion == 'desplegar'
     name: Publicar imagen Next.js
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - name: Obtener código de producción
+        uses: actions/checkout@v4
+      - name: Preparar constructor de imágenes Docker
+        uses: docker/setup-buildx-action@v3
+      - name: Iniciar sesión en Docker Hub
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - name: Construir y publicar imagen de Next.js
+        uses: docker/build-push-action@v6
         with:
           context: ./sucrexpress-next
           file: ./sucrexpress-next/Dockerfile
@@ -67,10 +78,10 @@ jobs:
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
 
-  deploy:
-    if: github.event_name == 'push' || inputs.action == 'deploy'
-    needs: [api-image, web-image]
-    name: Terraform y Ansible
+  desplegar:
+    if: github.event_name == 'push' || inputs.operacion == 'desplegar'
+    needs: [publicar_api, publicar_web]
+    name: Crear infraestructura y desplegar con Ansible
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -80,11 +91,14 @@ jobs:
       TF_VAR_ssh_allowed_cidr: ${{ vars.VM_SSH_ALLOWED_CIDR }}
       OCI_NAMESPACE: ${{ vars.OCI_NAMESPACE }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - name: Obtener código de producción
+        uses: actions/checkout@v4
+      - name: Preparar Terraform
+        uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
-      - uses: actions/setup-python@v5
+      - name: Preparar Python para Ansible
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Preparar credenciales OCI y SSH
@@ -115,7 +129,7 @@ jobs:
             printf 'key_file=%s\n' "$HOME/.oci/key.pem"
           } > "$HOME/.oci/config"
           chmod 600 "$HOME/.oci/config"
-      - name: Autorizar temporalmente SSH del runner
+      - name: Autorizar temporalmente SSH del ejecutor
         run: |
           runner_ip=$(curl --fail --silent --show-error https://api.ipify.org)
           echo "TF_VAR_automation_ssh_allowed_cidr=$runner_ip/32" >> "$GITHUB_ENV"
@@ -127,7 +141,7 @@ jobs:
             -backend-config="key=vm/terraform.tfstate" \
             -backend-config="config_file_profile=DEFAULT"
       - name: Aplicar infraestructura
-        id: terraform_apply
+        id: terraform_aplicado
         run: |
           terraform -chdir=infra/terraform plan -input=false -out="$RUNNER_TEMP/sucrexpress.tfplan"
           terraform -chdir=infra/terraform apply -input=false "$RUNNER_TEMP/sucrexpress.tfplan"
@@ -171,14 +185,14 @@ jobs:
         run: curl --fail --silent --show-error --retry 12 --retry-delay 5 "http://$VM_PUBLIC_IP/login" > /dev/null
       - name: Mostrar dirección del despliegue
         run: echo "SucreExpress disponible en http://$VM_PUBLIC_IP/login"
-      - name: Cerrar acceso SSH temporal del runner
-        if: always() && steps.terraform_apply.outcome == 'success'
+      - name: Cerrar acceso SSH temporal del ejecutor
+        if: always() && steps.terraform_aplicado.outcome == 'success'
         run: |
           unset TF_VAR_automation_ssh_allowed_cidr
           terraform -chdir=infra/terraform apply -input=false -auto-approve
 
-  destroy:
-    if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+  destruir:
+    if: github.event_name == 'workflow_dispatch' && inputs.operacion == 'destruir'
     name: Destruir VM y red con Terraform
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -189,8 +203,10 @@ jobs:
       TF_VAR_ssh_allowed_cidr: ${{ vars.VM_SSH_ALLOWED_CIDR }}
       OCI_NAMESPACE: ${{ vars.OCI_NAMESPACE }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - name: Obtener código de producción
+        uses: actions/checkout@v4
+      - name: Preparar Terraform
+        uses: hashicorp/setup-terraform@v3
         with:
           terraform_wrapper: false
       - name: Preparar credenciales OCI
