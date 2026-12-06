@@ -1,4 +1,6 @@
-name: DEV | pruebas automatizadas
+name: Desarrollo | Pruebas automatizadas
+
+# Cada push a dev comprueba las tres clases de pruebas en ambas aplicaciones.
 
 on:
   push:
@@ -9,25 +11,27 @@ permissions:
   contents: read
 
 jobs:
-  api:
-    name: NestJS | unitarias, integración y E2E
+  pruebas_backend:
+    name: NestJS | Pruebas unitarias, de integración y de extremo a extremo
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
       run:
         working-directory: sucrexpress-nest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Obtener código de desarrollo
+        uses: actions/checkout@v4
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: sucrexpress-nest/package-lock.json
       - name: Instalar dependencias
         run: npm ci
-      - name: Pruebas unitarias
+      - name: Ejecutar pruebas unitarias de NestJS
         run: npm test -- --runInBand
-      - name: Pruebas de integración
+      - name: Ejecutar pruebas de integración de NestJS
         run: npm run test:integration -- --runInBand
       - name: Preparar configuración privada de prueba
         env:
@@ -36,33 +40,35 @@ jobs:
           test -n "$API_ENV_FILE"
           printf '%s\n' "$API_ENV_FILE" > .env
           chmod 600 .env
-      - name: Pruebas E2E
+      - name: Pruebas de extremo a extremo de NestJS
         env:
           SQA_EMAIL: ${{ secrets.SQA_EMAIL }}
           SQA_PASSWORD: ${{ secrets.SQA_PASSWORD }}
         run: npm run test:e2e -- --runInBand
 
-  web:
-    name: Next.js | unitarias, integración y E2E
+  pruebas_frontend:
+    name: Next.js | Pruebas unitarias, de integración y de extremo a extremo
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
         working-directory: sucrexpress-next
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Obtener código de desarrollo
+        uses: actions/checkout@v4
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: sucrexpress-next/package-lock.json
       - name: Instalar dependencias
         run: npm ci
-      - name: Instalar dependencias del backend para el navegador
+      - name: Instalar dependencias de NestJS para las pruebas del navegador
         run: npm ci --prefix ../sucrexpress-nest
-      - name: Pruebas unitarias
+      - name: Ejecutar pruebas unitarias de Next.js
         run: npm run test:unit
-      - name: Pruebas de integración
+      - name: Ejecutar pruebas de integración de Next.js
         run: npm run test:integration
       - name: Preparar configuración privada de prueba
         env:
@@ -74,14 +80,14 @@ jobs:
           printf '%s\n' "$WEB_ENV_FILE" > .env
           printf '%s\n' "$API_ENV_FILE" > ../sucrexpress-nest/.env
           chmod 600 .env ../sucrexpress-nest/.env
-      - name: Compilar backend para E2E del navegador
+      - name: Compilar NestJS para las pruebas del navegador
         run: npm run build --prefix ../sucrexpress-nest
-      - name: Compilar aplicación
+      - name: Compilar Next.js
         env:
           NODE_ENV: production
           NEXT_PUBLIC_NEST_API_URL: http://localhost:3001
         run: npm run build
-      - name: Pruebas E2E en navegador
+      - name: Pruebas de extremo a extremo en el navegador
         env:
           NODE_ENV: production
           SQA_EMAIL: ${{ secrets.SQA_EMAIL }}
