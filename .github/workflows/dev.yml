@@ -58,6 +58,8 @@ jobs:
           cache-dependency-path: sucrexpress-next/package-lock.json
       - name: Instalar dependencias
         run: npm ci
+      - name: Instalar dependencias del backend para el navegador
+        run: npm ci --prefix ../sucrexpress-nest
       - name: Pruebas unitarias
         run: npm run test:unit
       - name: Pruebas de integración
@@ -65,10 +67,15 @@ jobs:
       - name: Preparar configuración privada de prueba
         env:
           WEB_ENV_FILE: ${{ secrets.SUCREXPRESS_WEB_ENV }}
+          API_ENV_FILE: ${{ secrets.SUCREXPRESS_API_ENV }}
         run: |
           test -n "$WEB_ENV_FILE"
+          test -n "$API_ENV_FILE"
           printf '%s\n' "$WEB_ENV_FILE" > .env
-          chmod 600 .env
+          printf '%s\n' "$API_ENV_FILE" > ../sucrexpress-nest/.env
+          chmod 600 .env ../sucrexpress-nest/.env
+      - name: Compilar backend para E2E del navegador
+        run: npm run build --prefix ../sucrexpress-nest
       - name: Compilar aplicación
         env:
           NODE_ENV: production
@@ -81,12 +88,16 @@ jobs:
           SQA_PASSWORD: ${{ secrets.SQA_PASSWORD }}
           SQA_BASE_URL: http://127.0.0.1:3000
         run: |
+          npm run start:prod --prefix ../sucrexpress-nest > "$RUNNER_TEMP/nest.log" 2>&1 &
+          api_pid=$!
           npm run start -- -p 3000 > "$RUNNER_TEMP/next.log" 2>&1 &
           server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          trap 'kill "$server_pid" "$api_pid" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 60); do
-            if curl --fail --silent http://127.0.0.1:3000/login > /dev/null; then break; fi
-            if [ "$attempt" -eq 60 ]; then cat "$RUNNER_TEMP/next.log"; exit 1; fi
+            web_status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/login || true)
+            api_status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3001/api/paquetes || true)
+            if [ "$web_status" = '200' ] && [ "$api_status" = '401' ]; then break; fi
+            if [ "$attempt" -eq 60 ]; then cat "$RUNNER_TEMP/next.log" "$RUNNER_TEMP/nest.log"; exit 1; fi
             sleep 2
           done
           npm run test:sqa
