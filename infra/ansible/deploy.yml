@@ -1,0 +1,65 @@
+---
+- name: Desplegar los contenedores publicados de SucreExpress
+  hosts: sucrexpress
+  become: true
+  gather_facts: false
+  vars:
+    deployment_dir: /opt/sucrexpress
+    dockerhub_namespace: retr0max309
+    image_tag: latest
+    compose_environment:
+      DOCKERHUB_NAMESPACE: "{{ dockerhub_namespace }}"
+      IMAGE_TAG: "{{ image_tag }}"
+      WEB_BIND: 0.0.0.0
+      WEB_PORT: '80'
+
+  tasks:
+    - name: Obtener main del repositorio
+      ansible.builtin.git:
+        repo: https://github.com/SucrExpress/Sucrexpress.git
+        dest: "{{ deployment_dir }}"
+        version: main
+        update: true
+
+    - name: Colocar configuración privada de NestJS
+      ansible.builtin.copy:
+        src: "{{ local_api_env_file }}"
+        dest: "{{ deployment_dir }}/sucrexpress-nest/.env"
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Colocar configuración privada de Next.js
+      ansible.builtin.copy:
+        src: "{{ local_web_env_file }}"
+        dest: "{{ deployment_dir }}/sucrexpress-next/.env"
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Descargar imágenes de Docker Hub
+      ansible.builtin.command: docker compose pull
+      args:
+        chdir: "{{ deployment_dir }}"
+      environment: "{{ compose_environment }}"
+      register: compose_pull
+      changed_when: "'Pulled' in compose_pull.stderr or 'Downloaded' in compose_pull.stderr"
+
+    - name: Iniciar API y web sin recompilar
+      ansible.builtin.command: docker compose up -d --no-build
+      args:
+        chdir: "{{ deployment_dir }}"
+      environment: "{{ compose_environment }}"
+      register: compose_up
+      changed_when: "'Created' in compose_up.stderr or 'Recreated' in compose_up.stderr or 'Started' in compose_up.stderr"
+
+    - name: Esperar la página de acceso por HTTP
+      ansible.builtin.uri:
+        url: http://127.0.0.1/login
+        status_code: 200
+      register: web_health
+      retries: 12
+      delay: 5
+      until: web_health.status == 200

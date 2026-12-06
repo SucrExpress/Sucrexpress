@@ -1,0 +1,91 @@
+---
+- name: Configurar Ubuntu 24.04 para SucreExpress
+  hosts: sucrexpress
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Instalar paquetes básicos y firewall
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - git
+          - gnupg
+          - iptables
+          - ufw
+        state: present
+        update_cache: true
+
+    - name: Crear directorio de claves APT
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Instalar clave pública del repositorio Docker
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+
+    - name: Registrar repositorio oficial de Docker
+      ansible.builtin.apt_repository:
+        repo: "deb [arch={{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        filename: docker
+        state: present
+
+    - name: Instalar Docker Engine y Compose
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+
+    - name: Iniciar Docker al arrancar la VM
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Permitir a ubuntu operar Docker
+      ansible.builtin.user:
+        name: ubuntu
+        groups: docker
+        append: true
+
+    - name: Denegar conexiones entrantes por defecto
+      ansible.builtin.command: ufw default deny incoming
+      register: ufw_default_incoming
+      changed_when: "'Default incoming policy changed' in ufw_default_incoming.stdout"
+
+    - name: Permitir conexiones salientes
+      ansible.builtin.command: ufw default allow outgoing
+      register: ufw_default_outgoing
+      changed_when: "'Default outgoing policy changed' in ufw_default_outgoing.stdout"
+
+    - name: Abrir SSH, HTTP y HTTPS en UFW/iptables
+      ansible.builtin.command: "ufw allow {{ item }}/tcp"
+      loop: [22, 80, 443]
+      register: ufw_ports
+      changed_when: "'Rules updated' in ufw_ports.stdout"
+
+    - name: Activar firewall al arrancar la VM
+      ansible.builtin.command: ufw --force enable
+      changed_when: false
+
+    - name: Consultar reglas iptables que aplica UFW
+      ansible.builtin.command: iptables -S ufw-user-input
+      register: iptables_rules
+      changed_when: false
+
+    - name: Verificar puertos HTTP y HTTPS en iptables
+      ansible.builtin.assert:
+        that:
+          - "'--dport 80' in iptables_rules.stdout"
+          - "'--dport 443' in iptables_rules.stdout"
+        fail_msg: Faltan reglas de entrada para 80 o 443 en iptables.
