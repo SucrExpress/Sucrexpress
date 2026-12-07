@@ -1,4 +1,4 @@
-name: Producción | Publicar y desplegar
+name: MAIN | Publicar Docker y desplegar en OCI
 
 # Un push a main publica las imágenes y despliega la aplicación.
 # La destrucción de la infraestructura solo se inicia manualmente.
