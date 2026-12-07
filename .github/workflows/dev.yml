@@ -1,4 +1,4 @@
-name: Desarrollo | Pruebas automatizadas
+name: DEV | Pruebas automatizadas de NestJS y Next.js
 
 # Cada push a dev comprueba las tres clases de pruebas en ambas aplicaciones.
 
