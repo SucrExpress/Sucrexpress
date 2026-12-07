@@ -1,0 +1,123 @@
+---
+- name: Exponer SucreExpress mediante un túnel temporal de Cloudflare
+  hosts: sucrexpress
+  become: true
+  gather_facts: false
+
+  vars:
+    tunnel_service: sucrexpress-trycloudflare
+    tunnel_url_pattern: 'https://[a-z0-9-]+\.trycloudflare\.com'
+
+  tasks:
+    - name: Crear directorio para la clave del repositorio Cloudflare
+      ansible.builtin.file:
+        path: /usr/share/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Instalar la clave pública de Cloudflare
+      ansible.builtin.get_url:
+        url: https://pkg.cloudflare.com/cloudflare-main.gpg
+        dest: /usr/share/keyrings/cloudflare-main.gpg
+        mode: '0644'
+
+    - name: Registrar el repositorio oficial de cloudflared
+      ansible.builtin.apt_repository:
+        repo: deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main
+        filename: cloudflared
+        state: present
+
+    - name: Instalar cloudflared
+      ansible.builtin.apt:
+        name: cloudflared
+        state: present
+        update_cache: true
+
+    - name: Crear usuario de sistema para el túnel
+      ansible.builtin.user:
+        name: cloudflared
+        system: true
+        create_home: true
+        home: /var/lib/cloudflared
+        shell: /usr/sbin/nologin
+
+    - name: Instalar servicio systemd del túnel temporal
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ tunnel_service }}.service"
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Tunel temporal TryCloudflare para SucreExpress
+          Wants=network-online.target
+          After=network-online.target docker.service
+
+          [Service]
+          Type=simple
+          User=cloudflared
+          Group=cloudflared
+          WorkingDirectory=/var/lib/cloudflared
+          Environment=HOME=/var/lib/cloudflared
+          ExecStart=/usr/bin/cloudflared tunnel --url http://127.0.0.1:80
+          Restart=always
+          RestartSec=5
+          NoNewPrivileges=true
+
+          [Install]
+          WantedBy=multi-user.target
+      register: tunnel_unit
+
+    - name: Iniciar túnel al arrancar la VM
+      ansible.builtin.systemd_service:
+        name: "{{ tunnel_service }}"
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if tunnel_unit.changed else 'started' }}"
+
+    - name: Esperar la URL temporal en el registro del servicio
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - -u
+          - "{{ tunnel_service }}"
+          - -b
+          - -n
+          - '200'
+          - --no-pager
+          - -o
+          - cat
+      register: tunnel_log
+      changed_when: false
+      retries: 18
+      delay: 5
+      until: (tunnel_log.stdout | regex_findall(tunnel_url_pattern) | length) > 0
+
+    - name: Guardar la URL más reciente del túnel
+      ansible.builtin.set_fact:
+        trycloudflare_url: "{{ tunnel_log.stdout | regex_findall(tunnel_url_pattern) | last }}"
+
+    - name: Comprobar la página de acceso por el túnel
+      ansible.builtin.uri:
+        url: "{{ trycloudflare_url }}/login"
+        status_code: 200
+      delegate_to: localhost
+      become: false
+      register: tunnel_health
+      retries: 12
+      delay: 5
+      until: (tunnel_health.status | default(0)) == 200
+
+    - name: Mostrar la dirección temporal de SucreExpress
+      ansible.builtin.debug:
+        msg: "SucreExpress: {{ trycloudflare_url }}/login"
+
+    - name: Agregar la URL al resumen de GitHub Actions
+      ansible.builtin.lineinfile:
+        path: "{{ lookup('env', 'GITHUB_STEP_SUMMARY') }}"
+        line: "[Abrir SucreExpress por TryCloudflare]({{ trycloudflare_url }}/login)"
+        create: true
+        mode: '0644'
+      delegate_to: localhost
+      become: false
+      when: lookup('env', 'GITHUB_STEP_SUMMARY') | length > 0

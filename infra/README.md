@@ -4,7 +4,7 @@
 
 El workflow de `dev` (`.github/workflows/dev.yml`, en esa rama) ejecuta pruebas unitarias, de integración y E2E de NestJS y Next.js por cada push. El workflow de `main` (`.github/workflows/main.yml`) construye y publica las dos imágenes en Docker Hub, aplica Terraform y ejecuta Ansible para que la VM descargue esas imágenes y levante Compose. La opción manual `destruir` en ese mismo workflow destruye la VM y su red usando el mismo estado remoto; no borra el bucket de estado.
 
-GitHub Actions requiere los secretos `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_TENANCY_OCID`, `OCI_REGION`, `OCI_PRIVATE_KEY`, `VM_SSH_PRIVATE_KEY`, `VM_SSH_PUBLIC_KEY`, `SUCREXPRESS_API_ENV`, `SUCREXPRESS_WEB_ENV`, `SQA_EMAIL` y `SQA_PASSWORD`. Las variables del repositorio son `OCI_NAMESPACE`, `VM_SSH_ALLOWED_CIDR` y, opcionalmente, `NEXT_PUBLIC_GOOGLE_MAPS_KEY`. Los dos secretos `SUCREXPRESS_*_ENV` contienen el contenido completo de cada `.env` de prueba autorizado. El workflow abre SSH al runner solo durante el despliegue y cierra esa regla al terminar. TryCloudflare se configurará en una etapa posterior.
+GitHub Actions requiere los secretos `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_TENANCY_OCID`, `OCI_REGION`, `OCI_PRIVATE_KEY`, `VM_SSH_PRIVATE_KEY`, `VM_SSH_PUBLIC_KEY`, `SUCREXPRESS_API_ENV`, `SUCREXPRESS_WEB_ENV`, `SQA_EMAIL` y `SQA_PASSWORD`. Las variables del repositorio son `OCI_NAMESPACE`, `VM_SSH_ALLOWED_CIDR` y, opcionalmente, `NEXT_PUBLIC_GOOGLE_MAPS_KEY`. Los dos secretos `SUCREXPRESS_*_ENV` contienen el contenido completo de cada `.env` de prueba autorizado. El workflow abre SSH al runner solo durante el despliegue y cierra esa regla al terminar. Tras levantar los contenedores, Ansible instala `cloudflared` y muestra la URL temporal de TryCloudflare en el registro del trabajo.
 
 `terraform/` crea una VM Ubuntu 24.04 en `VM.Standard.E3.Flex` con 2 OCPU y 16 GB, VCN, subred pública y privada, salida a Internet e IP pública. La alternativa `VM.Standard.E2.2` se puede seleccionar explícitamente si hay capacidad. El compartment predeterminado es el tenancy raíz. Las reglas de red admiten SSH solo desde el CIDR indicado y HTTP/HTTPS desde Internet.
 
@@ -35,6 +35,8 @@ No ejecutar `destroy` desde una carpeta o backend distinto: Terraform debe leer 
 ## Configuración y despliegue con Ansible
 
 `ansible/provision.yml` instala Docker Engine, Compose, Git, UFW e iptables. Permite SSH, 80 y 443 y comprueba las reglas reales de iptables. `ansible/deploy.yml` clona `main`, coloca los dos archivos `.env` privados, descarga las imágenes de Docker Hub y comprueba `/login` por HTTP.
+
+`ansible/trycloudflare.yml` instala `cloudflared` desde el repositorio oficial y habilita el servicio `sucrexpress-trycloudflare`. El servicio conecta `http://127.0.0.1:80` con una URL pública `https://*.trycloudflare.com`; el playbook comprueba `/login` a través del túnel y muestra el enlace en el log de GitHub Actions. No requiere cuenta ni dominio de Cloudflare. La URL cambia si el servicio o la VM se reinician y el túnel no tiene garantía de disponibilidad; para una dirección estable se necesita un túnel con nombre y un dominio.
 
 Ejecutar desde un controlador con Ansible y acceso SSH a la VM:
 
